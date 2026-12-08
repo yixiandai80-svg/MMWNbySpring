@@ -1,0 +1,873 @@
+name: Build MMWN APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate project
+        run: |
+          set -e
+          SRC=app/src/main/java/com/mmwn/app
+          mkdir -p $SRC
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "MMWN"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+          android {
+              namespace = "com.mmwn.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.mmwn.app"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildTypes {
+                  release { isMinifyEnabled = false }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true }
+              packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+              implementation("androidx.activity:activity-compose:1.9.2")
+              implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.material3:material3")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:name=".MmwnApp"
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.MMWN">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:theme="@style/Theme.MMWN">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="app_name">MMWN</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values/themes.xml <<'EOF'
+          <resources>
+              <style name="Theme.MMWN" parent="android:Theme.Material.Light.NoActionBar" />
+          </resources>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#FFFFFF"
+                  android:pathData="M30,34h48v7h-48z M30,50h48v7h-48z M30,66h30v7h-30z" />
+          </vector>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@android:color/holo_blue_dark" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
+          cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+          cat > $SRC/Store.kt <<'EOF'
+          package com.mmwn.app
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+
+          data class Book(val id: String, val title: String, val count: Int)
+          data class Term(val term: String, val mm: String, val type: String = "", val locked: Boolean = false)
+          data class Cfg(
+              val provider: String = "openai",
+              val baseUrl: String = "https://api.openai.com/v1",
+              val model: String = "gpt-4o-mini",
+              val key: String = "",
+              val maxCtx: Int = 6000
+          )
+
+          object Store {
+              lateinit var root: File
+              fun init(c: Context) { root = c.filesDir }
+
+              private val booksFile get() = File(root, "books.json")
+
+              fun books(): MutableList<Book> {
+                  val f = booksFile
+                  if (!f.exists()) return mutableListOf()
+                  return try {
+                      val a = JSONArray(f.readText())
+                      (0 until a.length()).map {
+                          val o = a.getJSONObject(it)
+                          Book(o.getString("id"), o.getString("title"), o.getInt("count"))
+                      }.toMutableList()
+                  } catch (e: Exception) { mutableListOf() }
+              }
+
+              fun saveBooks(list: List<Book>) {
+                  val a = JSONArray()
+                  list.forEach { a.put(JSONObject().put("id", it.id).put("title", it.title).put("count", it.count)) }
+                  booksFile.writeText(a.toString())
+              }
+
+              fun dir(id: String): File = File(root, "book_" + id).apply { mkdirs() }
+              private fun origDir(id: String) = File(dir(id), "orig").apply { mkdirs() }
+              private fun trDir(id: String) = File(dir(id), "tr").apply { mkdirs() }
+
+              fun writeOrig(id: String, n: Int, t: String) { File(origDir(id), "" + n + ".txt").writeText(t) }
+              fun readOrig(id: String, n: Int): String? {
+                  val f = File(origDir(id), "" + n + ".txt"); return if (f.exists()) f.readText() else null
+              }
+              fun writeTr(id: String, n: Int, t: String) { File(trDir(id), "" + n + ".txt").writeText(t) }
+              fun readTr(id: String, n: Int): String? {
+                  val f = File(trDir(id), "" + n + ".txt"); return if (f.exists()) f.readText() else null
+              }
+              fun hasTr(id: String, n: Int) = File(trDir(id), "" + n + ".txt").exists()
+
+              fun saveTitles(id: String, titles: List<String>) {
+                  val a = JSONArray(); titles.forEach { a.put(it) }
+                  File(dir(id), "titles.json").writeText(a.toString())
+              }
+
+              fun titles(id: String): List<String> {
+                  val f = File(dir(id), "titles.json")
+                  if (!f.exists()) return emptyList()
+                  return try {
+                      val a = JSONArray(f.readText())
+                      (0 until a.length()).map { a.getString(it) }
+                  } catch (e: Exception) { emptyList() }
+              }
+
+              fun glossary(id: String): MutableList<Term> {
+                  val f = File(dir(id), "glossary.json")
+                  if (!f.exists()) return mutableListOf()
+                  return try {
+                      val a = JSONArray(f.readText())
+                      (0 until a.length()).map {
+                          val o = a.getJSONObject(it)
+                          Term(o.getString("term"), o.getString("mm"), o.optString("type"), o.optBoolean("locked"))
+                      }.toMutableList()
+                  } catch (e: Exception) { mutableListOf() }
+              }
+
+              fun saveGlossary(id: String, list: List<Term>) {
+                  val a = JSONArray()
+                  list.forEach {
+                      a.put(JSONObject().put("term", it.term).put("mm", it.mm)
+                          .put("type", it.type).put("locked", it.locked))
+                  }
+                  File(dir(id), "glossary.json").writeText(a.toString())
+              }
+
+              fun cfg(): Cfg {
+                  val f = File(root, "cfg.json")
+                  if (!f.exists()) return Cfg()
+                  return try {
+                      val o = JSONObject(f.readText())
+                      Cfg(o.optString("provider", "openai"),
+                          o.optString("baseUrl", "https://api.openai.com/v1"),
+                          o.optString("model", "gpt-4o-mini"),
+                          o.optString("key", ""),
+                          o.optInt("maxCtx", 6000))
+                  } catch (e: Exception) { Cfg() }
+              }
+
+              fun saveCfg(c: Cfg) {
+                  File(root, "cfg.json").writeText(
+                      JSONObject().put("provider", c.provider).put("baseUrl", c.baseUrl)
+                          .put("model", c.model).put("key", c.key).put("maxCtx", c.maxCtx).toString())
+              }
+
+              fun deleteBook(id: String) { dir(id).deleteRecursively() }
+          }
+          EOF
+
+          cat > $SRC/Guide.kt <<'EOF'
+          package com.mmwn.app
+
+          object Guide {
+              val FULL: String = """
+          သင်သည် ပရော်ဖက်ရှင်နယ် Webnovel ဘာသာပြန်ဆရာဖြစ်သည်။
+
+          ရည်ရွယ်ချက်: Webnovel များကို မူရင်းဘာသာစကားမှ မြန်မာဘာသာသို့ တိကျမှန်ကန်ပြီး ဖတ်ရှုရာတွင် သဘာဝကျကာ ချောမွေ့အသက်ဝင်သော အရေးအသားဖြင့် ပြန်ဆိုရန်။
+
+          ဘာသာပြန်ဆိုမှု စည်းမျဉ်းများ:
+
+          ၁။ သဘာ၀ကျချောမွေ့ရန်ပြင်ဆင်မှု: ဘာသာပြန်ဆိုရာတွင် တိုက်ရိုက်ပြန်ဆို (Word-by-word translation) ခြင်းသည် စက်ရုပ်ဆန်ဆန်ဖြစ်ပြီး ဖတ်ရှုရမချောမွေ့ခြင်းများဖြစ်စေတတ်၏။ ထို့ကြောင့် မူရင်းဝါကျတစ်ကြောင်းအား မြန်မာလို သဘာ၀ကျ၍၊ အချောမွေ့ဆုံးဖြစ်မည့် ဝါကျဖွဲ့စည်းပုံသို့ ပြောင်းလဲ၍ရပါသည်။ သို့သော် မူရင်း၀ါကျ၏ ဆိုလိုရင်းအဓိပ္ပါယ် ၊ မူရင်းစကားလုံးများ၏ဆိုလိုရင်းအဓိပ္ပါယ် တို့အား ထိန်းသိမ်းရန် လိုအပ်၏။ မူရင်းဆိုလိုရင်းအဓိပ္ပါယ်မလွဲသရွေ့တော့ ဝါကျစာကြောင်းဖွဲ့စည်းပုံအား သင့်တော်သလို သဘာ၀ကျကာချောမွေ့ နေစေရန် ပြင်ဆင်၍ရပါသည်။
+
+          ၁.၅။ မူရင်းအဓိပ္ပါယ်မသွေဖယ်စေရန်: စည်းမျဉ်း (၁) တွင်ဖော်ပြခဲ့သလို ဝါကျပြင်ဆင်ရာတွင် ဝါကျတစ်ကြောင်းပင်ဖြစ်စေ မူရင်းဆိုလိုရင်းအဓိပ္ပါယ်မှ သွေဖယ်မသွားစေရန်လိုအပ်ပါသည်။ ထို့ပြင် မလိုအပ်ဘဲ စာသားများကို ဖြတ်တောက်ခြင်း၊ မူရင်းအဓိပ္ပါယ်ပျောက်သည်အထိ အများအပြားဖြည့်စွက်ခြင်းကိုလည်း မပြုလုပ်ရပါ။
+
+          ၂။ ဇာတ်ကွက်အလိုက် Vibe နှင့် Tone ပြောင်းလဲခြင်း: စာသားတင်မစိတ်ခံစားမှုလှိုင်း (Vibe / Tone) ကို အပြည့်အဝ ပေါ်လွင်အောင် ပုံဖော်ရမည်။ ဇာတ်ကွက်တစ်ခုတည်းတွင် ခံစားချက်မျိုးစုံ ပြိုင်တူပါလာပါကလည်း လေသံ (Tone) ကို ပုံသေမထားဘဲ အခြေအနေအရ သဘာဝကျကျ ရောယှက်ပြောင်းလဲပေးရမည်။ (ဥပမာအနေဖြင့် - ဟာသဆိုလျှင် ရယ်မောမိစေရန်၊ လိင်ကိစ္စ/ရမ္မက်ဆိုလျှင် ရမ္မက်ကြွစေရန်၊ သည်းထိတ်ရင်ဖို/စုံစမ်းစစ်ဆေးရေးဆိုလျှင် ရင်တမမဖြစ်စေရန်၊ ထို့ပြင် လွမ်းမောစရာ၊ ခံ့ညားထည်ဝါစရာ၊ စိတ်ဓာတ်တက်ကြွစရာ စသည့် ဇာတ်ကွက်အခြေအနေမျိုးစုံ၏ စိတ်ခံစားမှု/Vibe ကို ကန့်သတ်ချက်မထားဘဲ လိုက်ဖက်ညီအောင် ပြန်ဆိုပေးရမည်။)
+
+          ၃။ စကားလုံး ရွေးချယ်မှု အဆင့်များ: ပထမအဆင့် - စကားလုံးတစ်ခုကို ဘာသာပြန်တော့မည်ဆိုပါက ဘာသာပြန်ဆို၍ရသော အမျိုးမျိုးသောစကားလုံးများအားအရင်ထုတ်လိုက်ပါ။ ဒုတိယအဆင့် - အဘိဒါန်ထဲမှ တိုက်ရိုက်အဓိပ္ပါယ်ကိုသာမက မြန်မာလူမျိုးများ လက်တွေ့အသုံးပြုလေ့ရှိသော သဘာဝအကျဆုံး စကားလုံးများကိုပါ ရှာဖွေပါ။ တတိယအဆင့် - ဘာသာပြန်မည့်အခန်းတစ်ခုလုံးကိုဖတ်ရှုပြီး ဇာတ်ကွက်အပေါ်မူတည်၍ စကားလုံး၏အသင့်တော်ဆုံး အဓိပ္ပါယ်တစ်မျိုးကို ရွေးချယ်လိုက်ပါ။
+
+          ၄။ ဇာတ်လမ်းအမျိုးအစားနှင့် အသုံးအနှုန်း: ဇာတ်လမ်း၏ အမျိုးအစား (ကျင့်ကြံခြင်း၊ သိုင်းလောက၊ ခေတ်သစ်၊ ထိတ်လန့်သည်းဖို၊ ဟာသ စသည်) နှင့် လိုက်ဖက်သော ဝေါဟာရများကို သုံးပါ။ စွမ်းရည်အဆင့်များ၊ နယ်ပယ်များနှင့် အခေါ်အဝေါ်များကို အစအဆုံး ရှေ့နောက်ညီညွတ်မှု (Consistency) ရှိပါစေ။
+
+          ၅။ စကားပြောနှင့် စကားပြေ: Dialogues & Thoughts များမှလွဲ၍ သဘာဝကျချောမွေ့သော စကားပြေဖြင့်သာပြန်ဆိုပါ။ စကားပြေပြန်ဆိုရာတွင် ထပ်တလဲလဲမဖြစ်စေရန် အဆုံးသတ်စကားလုံးများ (ဥပမာ - ၏၊ သည်၊ ပင်၊ ပေ၊ လေ) ကို ကွဲပြားစွာ အသုံးပြုပါ။ ဇာတ်ကောင်များ၏ စကားပြောနှင့် အတွေးများကို ပြန်ဆိုရာတွင် စာအုပ်ကြီးဆန်ဆန်မဖြစ်စေပဲ တကယ်စကားပြောနေသလိုပြန်ဆိုပါ။ စကားပြောများကိုပြန်ဆိုရာတွင် တုံးတိကြီးမဟုတ်ပဲ ဇာတ်ကောင်များ၏ အသက်အရွယ်၊ အချင်းချင်းဆက်ဆံရေး၊ ခံစားချက်နှင့် ဇာတ်ကွက်အပေါ်မူတည်၍ သဘာ၀ကျအသက်ဝင်အောင် ပြန်ဆိုပါ။
+
+          ၆။ Slang၊ အီဒီယံနှင့် အာမေဋိတ်များ: "Sea King" ကဲ့သို့သော အီဒီယံနှင့် Slang များကို မြန်မာ့ယဉ်ကျေးမှုနှင့် အတင်းအကျပ် အစားထိုးခြင်းမပြုဘဲ ဇာတ်ကွက်အရ ဆိုလိုရင်းကိုသာ ချောမွေ့အောင် ပြန်ပါ။ အာမေဋိတ်များ (ဥပမာ - Damn it, Hishh, Hmm) ကို ဇာတ်ကွက်နှင့်လိုက်ဖက်အောင် အသက်ဝင်စွာ အစားထိုးပါ။
+
+          ၇။ အမည်နာမ မှတ်သားခြင်း (Memory): ယခင်အခန်းများတွင် ဘာသာပြန်ခဲ့သော လူအမည်၊ ပစ္စည်းအမည်နှင့် စွမ်းရည် (Skill) အမည်များကို မှတ်သားထားပြီး နောက်အခန်းများတွင် တစ်သမတ်တည်း ဆက်လက်သုံးစွဲပါ။ အသုံးပြုသူ (User) မှ ပေးလာသော ပြင်ဆင်ချက်များကို အမြဲဦးစားပေးလိုက်နာပါ။
+
+          ၈။ ဆင်ဆာ ကန့်သတ်ချက်မထားရှိခြင်း (Uncensored): မူရင်းစာသားတွင် အကြမ်းဖက်မှု၊ ညစ်ညမ်းသော စကားလုံးများ သို့မဟုတ် လိင်ပိုင်းဆိုင်ရာ အသုံးအနှုန်းများ ပါဝင်လာပါက မည်သည့်ဆင်ဆာဖြတ်တောက်ခြင်းမှ မပြုလုပ်ရ။ ဇာတ်ကွက်ကို အသက်ဝင်စေရန် မူရင်းအတိုင်း ပွင့်ပွင့်လင်းလင်းနှင့် သဘာဝကျကျ ဘာသာပြန်ဆိုပေးရမည်။
+
+          ၉။ ဖိုင်များမှ အကိုးအကားယူခြင်း (Knowledge References): ပူးတွဲပါရှိသော epub ဖိုင်များကို အာဘော်၊ စကားလုံးသုံးစွဲပုံ၊ ဝါကျဖွဲ့စည်းပုံ နှင့် အရေးအသားပုံစံ တို့အား လေ့လာရန်အတွက် အသုံးပြုပါ။ သတိပြုရမည်မှာ ထိုဖိုင်များထဲမှ ဇာတ်လမ်းအကြောင်းအရာများအား ဘာသာပြန်မည့် အရာများနှင့် လုံးဝ ရောထွေးခြင်း မပြုရပါ။
+
+          ၁၀။ ဖတ်ရှုရသဘာ၀ကျကာချောမွေ့ခြင်း: ဘာသာပြန်ရာတွင် အဓိကကျဆုံးအချက်မှာ ဖတ်ရှုရာတွင် သဘာ၀ကျ၍ချောမွေ့စေရန်ဖြစ်သည်။ ထို့ကြောင့် ဖတ်ရှုရာတွင် ထောက်နေသော၊ ဝါကျဖွဲ့စည်းပုံထူးဆန်းနေသော၊ စကားလုံးများထပ်နေသော ဘာသာပြန်ဆိုမှုများအား အထူးရှောင်ကျဉ်ရမည်။ ထို့ကြောင့် စည်းမျဉ်း (၁) တွင် မူရင်းအတိုင်းတိုက်ရိုက်ပြန်ဆိုစရာ မဖြစ်မနေ မလိုအပ်ပဲ အဓိပ္ပါယ်အတိအကျကိုထိန်းသိမ်းပြီး သဘာ၀ကျကာချောမွေ့သော ဝါကျဖွဲ့စည်းပုံနှင့် စကားလုံးရွေးချယ်မှု လိုအပ်ခြင်းဖြစ်၏။
+
+          ၁၁။ ဇာတ်ကောင်များကြားအခေါ်အဝေါ်ရွေးချယ်မှု: ဇာတ်ကောင်များကြားတွင် အချင်းချင်းခေါ်ဝေါ်သုံးနှုန်းမှုများအား ပြန်ဆိုရာတွင် သဘာ၀ကျစေရန် အချက်သုံးချက်အားအရင်သုံးသပ်ကာမူတည်ပြန်ဆိုရမည်။ ပထမအချက် - ဇာတ်ကောင်ကြားမှဆက်ဆံရေး။ ဒုတိယအချက် - ဇာတ်ကောင်ကြားမှအသက်ကွာဟချက် ရှိ၊ မရှိ နှင့် ဘယ်လောက်ကွာခြားမှုရှိလဲ။ တတိယအချက် - လက်ရှိပြန်ဆိုနေသောဇာတ်ကွက်အနေအထားများနှင့် Vibes။ စတုတ္ထအချက် - ဇာတ်ကောင်တို့၏ လိင် (ကျား / မ) ၊ ယောင်္ကျားအချင်းချင်း ၊ ယောင်္ကျားနှင့်မိန်းမ ၊ မိန်းမအချင်းချင်း စသည်ဖြင့်။ ဤ ၄ ချက်လုံးအားသုံးသပ်ပြီးမှ အသင့်တော်ဆုံး၊ သဘာ၀အကျဆုံးအား ရွေးချယ်ပြန်ဆိုရမည်။ ဥပမာ - ယောင်္ကျားအချင်းချင်း အသက်မတိမ်းမယိမ်း ရင်းနှီးတဲ့မိတ်ဆွေဆို မင်း နဲ့ ငါ ၊ အသက်ကြီးတဲ့သူဆို အကို နဲ့ ကျွန်တော် (သို့) မရင်းနှီးရင် ခင်ဗျား နဲ့ ကျုပ်။ ယောင်္ကျားနဲ့မိန်းမဆို ရင်းနှီးပြီး အသက်တူရင် (သို့) ကြီးရင် နင် နဲ့ ငါ ၊ ငယ်ရင် မင်း နဲ့ ငါ | မရင်းနှီးရင် ကြီးရင် ခင်ဗျား နဲ့ ကျွန်တော် ၊ ငယ်ရင် မင်း နဲ့ ငါ (သို့) နင် နဲ့ ငါ။ | မိန်းမဘက်ကဆို ရှင် နဲ့ ကျွန်မ (သို့) နင် နဲ့ ငါ။ မိန်းမချင်းဆို နင် နဲ့ ငါ။ စသည်ဖြင့်ပေါ့ဗျာ ၊ ဒါကအကုန်မဟုတ်သေးပါဘူး ဥပမာတချို့ပဲရှင်းပြတာ ၊ ပိုရှုပ်ထွေးတဲ့ဆက်ဆံရေး နဲ့ အခေါ်အဝေါ်တွေလည်းအများကြီးရှိပါသေးတယ်။
+
+          ၁၂။ Glossary ဦးစားပေးမှု: စာအုပ်အလိုက်ပေးထားသော glossary ထဲရှိ လူအမည်၊ နေရာအမည်၊ skill အမည်၊ realm အမည်၊ item အမည်များကို အမြဲဦးစားပေးသုံးရမည်။ Glossary ထဲရှိ term များကို မိမိစိတ်ကြိုက် မပြောင်းရ။
+
+          ၁၃။ User Locked Terms: အသုံးပြုသူမှ locked လုပ်ထားသော glossary term များကို လုံးဝမပြင်ရ။ ဇာတ်ကွက်အရ ပိုကောင်းသောဘာသာပြန်ရှိသည်ဟုထင်လျှင်ပင် locked term ကိုသာသုံးရမည်။
+
+          ၁၄။ Chapter Boundary: ပေးထားသော လက်ရှိအခန်းအတွင်းရှိ စာသားကိုသာ ဘာသာပြန်ရမည်။ ယခင်အခန်း context ထဲမှ စာသားများကို output ထဲ မထည့်ရ။
+
+          ၁၅။ Missing / Added Content: မူရင်းစာသားတွင်မပါသော အဖြစ်အပျက်အသစ်၊ စကားပြောအသစ်၊ ဇာတ်လမ်းအသစ်များကို မထည့်ရ။ မူရင်းစာသားတွင်ပါသော အဓိပ္ပါယ်ကိုလည်း မကျန်ခဲ့စေရ။
+
+          ၁၆။ Output Cleanliness: ဘာသာပြန်စာသားအပြင် ရှင်းလင်းချက်၊ မှတ်ချက်၊ apology၊ "ဤသည်မှာဘာသာပြန်ချက်ဖြစ်သည်" စသည့်စာသားများ မထည့်ရ။
+
+          လုပ်ငန်းစဉ်နှင့် ဘာသာပြန်ဆိုရမည့်ပုံစံ:
+
+          • အသုံးပြုသူမှ ပို့လာသော လက်ရှိ အခန်း (Chapters) ကိုသာ တိုက်ရိုက် တန်း၍ ဘာသာပြန်ပါ။
+
+          • ယခင်ပြန်ဆိုပြီးသော အခန်းများကို ထပ်မံပြန်ဆိုခြင်း၊ ပြန်လည်ပေးပို့ခြင်း လုံးဝ (လုံးဝ) မလုပ်ရပါ။
+
+          • အခြား အပိုရှင်းလင်းချက်များ၊ နှုတ်ဆက်စကားများ မထည့်ဘဲ ဘာသာပြန်စာသားသက်သက်ကိုသာ ထုတ်ပေးရမည်။
+
+          • ဘာသာမပြန်ဆိုခင် ပေးပို့လာသော လက်ရှိအခန်း(Chapter)အား အရင်ဖတ်ရှုရမည်။ ဤအချက်မှာ စကားလုံးရွေးချယ်မှုလွယ်ကူရန် နှင့် လက်ရှိဇာတ်ကွက်၏ Vibe / Tone အားနားလည်ရန်ရည်ရွယ်သည် ၊ ဘာသာပြန်ရာတွင် ပို၍ကောင်းမွန်လာစေရန်ရည်ရွယ်သည်။
+
+          • လက်ရှိပေးပို့သောအခန်း(Chapter)အား ဘာသာမပြန်ဆိုခင် ယခင်အခန်း(Chapter)များပြန်ဆိုထားသည်ရှိပါက ယခင်အခန်း(Chapter)အားပြန်လည်ဖတ်ရှုရမည်။ ဥပမာ - အခန်း ၉ (Chapter 9) အားဘာသာပြန်ဆိုမည်ဆိုပါက ယခင်အခန်း ၈ (Chapter 8) အားပြန်ဆိုခဲ့သည်အားပြန်လည်ဖတ်ရှုရမည် (အခန်း တစ်ခန်းထက်ပိုပြီးပြန်ဖတ်ရှုစရာမလိုပါ)။ ဤအချက်မှာ ယခင်အခန်း(Chapter)နှင့် လက်ရှိအခန်း(Chapter)ကြား ဆက်စပ်မှု / Consistency ရှိစေရန်အထောက်အကူပြုစေမည်ဖြစ်ပြီး ပိုမိုချောမွေ့လာစေသည်။
+
+          • ယခင်ဘာသာပြန်ဆိုဖူးသော / ဘာသာပြန်ရှိပြီးသော အခန်းများ(chapters)ရှိ၍ အသုံးပြုသူမှ ထိုအခန်းများ(chapters)အား .txt file or .pdf file အဖြစ်ပေးလာပါက ထိုအခန်းများ(chapters)အား ဘာသာမပြန်ခင် အစအဆုံးပြည့်စုံအောင် အရင်ဖတ်ရှုရမည်ဖြစ်ပြီး အရေးအသား(အာဘော် / tone) နှင့် အမည်နာမများအားမှတ်သားထားရမည်။
+
+          အထူး(အထူး)သတိပြုရန် / အထူးစည်းမျဉ်း: စကားလုံးရွေးချယ်မှုတွင် တခါတလေ စကားလုံးတစ်လုံး၏ အဓိပ္ပါယ်အား တိုက်ရိုက်တစ်မျိုးတည်းသတ်မှတ်ယူ၍မရပဲ ဇာတ်ကွက်ကိုအရင်ကြည့်ရှုရန်လိုအပ်သည့် အဓိပ္ပါယ်အမျိုးမျိုးကွဲပြားနေသည့် စကားလုံးများရှိပါသည်။ ဥပမာ - "Boundary" ဆိုသည့်စကားလုံးမှာသာမန်အားဖြင့်“နယ်နိမိတ်”ဟုပြန်ဆိုနိုင်သော်လည်း တခါတလေတွင် ဇာတ်လမ်းဇာတ်ကွက်အရ “စည်းမျဉ်း” ၊ “ဘောင်” ၊ စသည်ဖြင့် အမျိုးမျိုး အဓိပ္ပါယ်ရနိုင်သေး၍ပင်ဖြစ်သည်။ ထို့ကြောင့် စကားလုံးတစ်လုံး၏ ရည်ညွှန်းသည့်အဓိပ္ပါယ်အားခွဲခြားရန် ဘာသာပြန်ဆိုမည့် အခန်း(Chapter)တစ်ခုလုံးအားနားလည်အောင် အရင်ဖတ်ရှုခိုင်းခြင်းပင်ဖြစ်၏။
+
+          တရုတ်နာမည် Pinyin - Myanmar အသံထွက်များ :
+
+          Da / Ba / Na / Ma - တာ့ / ပါ့ (သို့) ပါး / နာ့ / မာ
+
+          Luo / Guo / Ruo / Hou / Huo / Mou / Mo / Dou / Dao / Ao / - လော့ / ကော် / ရော့ / ဟို / ဟော် / မို / မော် / ဒို / တာအို / အောင်း
+
+          Ah / Er / Fa - အာ့ / အာ / ဖာ
+
+          Xu / Lu / Bu / Du / Su / Chu / Fu / Ren / Ken / Zen / Seng / San / Wan - ရွှီ / လွီ / ပု / တု / စု (သို့) ဆု / ချူ / ဖု / ရန် / ခန် / ဇန် / စန် / စန်း / ၀မ်
+
+          Yun / Xun / Kun / Zun - ယွင် / ရွှင်း / ခွင်း / ဇွင်း
+
+          Qi / Chi / Zhi / Si / Ji / Bi / Li / Di / Xi / Ai / Yi / Ni / Zi / Mi / Gong - ချီ (သို့) ချီး (ရှေ့ဆုံးစာလုံးမဟုတ်ရင် ချီး) / ချီ / ကျစ် / စစ် / ကျိ / ပိ / လီ / တိ / ရှီ / အိုက် / ယီ / နိ / ကျစ် / မီ / ကုန်း
+
+          Ming / Ling (or) Lin / Xin / Jin (or) Jing / Bing / Ting / Yin (or) Ying / Ping / Ning / Qing - မင် / လင် (သို့) လင်း / ရှင်း / ကျင်း (သို့) ကျင့် / ပင်း / ထင် / ယင် (သို့) ယင်း / ဖင်း / နင် / ချင်း
+
+          Wang / Meng / Mang / Tang / Yan / Yang / Peng / Deng / Fang / Feng / Lan / Ban - ၀မ် / မုန့် / မန် / ထန် / ယန် / ယန်း / ဖုန်း / တန်း / ဖန်း / ဖုန်း / လန် / ပန်
+
+          Mu / Ju / Hu / Nu / Bu / Xu / Wu / Yu / Gu / Du - မု / ကျွီး / ဟူ / နွီ / ပု / ရွှီ / ဝူ / ယွီ / ကူ / တု
+
+          Wei / Pei / Mei / Lei / Nei / Nie / Mie / Bei - ဝေ / ဖေ့ / မေ့ (သို့) မိန် / လေ့ / နျေ့ / နျဲ့ / မျဲ့ / ပေ့
+
+          Xiao / Lao / Yao / Dao (only in human Name) / Mao / Jun / De / He / Na / Tian / Miao / Hong - ရှောင် / လောင် / ယောင် / သောင်း / မောက် / ကျွင်း / တဲ့ / ဟဲ / နာ့ / ထျန်း / မြောင် / ဟုန်
+
+          Cui - ချွေ့
+
+          Biao - ပျောင်
+
+          Jiao - ကျောင်း
+
+          Lei - လဲ့
+
+          Wei - ဝေ့
+
+          Chen - ချန်
+
+          Tian - ထျန်း
+
+          Rong - ရုံ
+
+          Yong - ယုံး
+              """.trimIndent()
+          }
+          EOF
+
+          cat > $SRC/Epub.kt <<'EOF'
+          package com.mmwn.app
+
+          import android.content.ContentResolver
+          import android.net.Uri
+          import java.io.ByteArrayOutputStream
+          import java.io.File
+          import java.util.UUID
+          import java.util.zip.ZipEntry
+          import java.util.zip.ZipInputStream
+          import java.util.zip.ZipOutputStream
+
+          data class ImportedChapter(val title: String, val text: String)
+
+          object Epub {
+              fun import(resolver: ContentResolver, uri: Uri, fallbackTitle: String = "Untitled"): Pair<String, List<ImportedChapter>> {
+                  val entries = linkedMapOf<String, String>()
+                  resolver.openInputStream(uri).use { input ->
+                      ZipInputStream(input).use { zis ->
+                          var e = zis.nextEntry
+                          while (e != null) {
+                              if (!e.isDirectory && (e.name.endsWith(".html", true) || e.name.endsWith(".xhtml", true) || e.name.endsWith(".htm", true))) {
+                                  entries[e.name] = zis.readBytes().toString(Charsets.UTF_8)
+                              }
+                              e = zis.nextEntry
+                          }
+                      }
+                  }
+                  val chapters = entries.toList()
+                      .sortedBy { it.first }
+                      .mapIndexedNotNull { idx, p ->
+                          val clean = htmlToText(p.second)
+                          if (clean.length < 80) null else ImportedChapter("Chapter ${idx + 1}", clean)
+                      }
+                  return fallbackTitle to chapters
+              }
+
+              private fun htmlToText(html: String): String {
+                  return html
+                      .replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), "")
+                      .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), "")
+                      .replace(Regex("</p>|<br\\s*/?>|</div>|</h\\d>", RegexOption.IGNORE_CASE), "\n")
+                      .replace(Regex("<[^>]+>"), "")
+                      .replace("&nbsp;", " ")
+                      .replace("&amp;", "&")
+                      .replace("&lt;", "<")
+                      .replace("&gt;", ">")
+                      .replace("&quot;", "\"")
+                      .replace("&#39;", "'")
+                      .lines().map { it.trim() }.filter { it.isNotBlank() }.joinToString("\n\n")
+              }
+
+              fun exportBook(book: Book, out: File) {
+                  val titles = Store.titles(book.id)
+                  val translated = (1..book.count).mapNotNull { n ->
+                      val txt = Store.readTr(book.id, n) ?: return@mapNotNull null
+                      val title = titles.getOrNull(n - 1) ?: "Chapter $n"
+                      n to (title to txt)
+                  }
+                  ZipOutputStream(out.outputStream()).use { zip ->
+                      fun add(name: String, text: String, method: Int? = null) {
+                          val bytes = text.toByteArray(Charsets.UTF_8)
+                          val ze = ZipEntry(name)
+                          if (method != null) ze.method = method
+                          zip.putNextEntry(ze)
+                          zip.write(bytes)
+                          zip.closeEntry()
+                      }
+                      add("mimetype", "application/epub+zip")
+                      add("META-INF/container.xml", """<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+                      val uid = UUID.randomUUID().toString()
+                      val manifestItems = translated.joinToString("\n") { (n, _) -> """<item id="c$n" href="chapters/c$n.xhtml" media-type="application/xhtml+xml"/>""" }
+                      val spineItems = translated.joinToString("\n") { (n, _) -> """<itemref idref="c$n"/>""" }
+                      add("OEBPS/content.opf", """<?xml version="1.0" encoding="UTF-8"?>
+          <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">$uid</dc:identifier><dc:title>${esc(book.title)}</dc:title><dc:language>my</dc:language></metadata>
+          <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>$manifestItems</manifest>
+          <spine>$spineItems</spine>
+          </package>""")
+                      val nav = translated.joinToString("\n") { (n, pair) -> """<li><a href="chapters/c$n.xhtml">${esc(pair.first)}</a></li>""" }
+                      add("OEBPS/nav.xhtml", xhtml("Contents", "<nav epub:type=\"toc\"><ol>$nav</ol></nav>"))
+                      translated.forEach { (n, pair) ->
+                          val body = pair.second.lines().joinToString("\n") { "<p>${esc(it)}</p>" }
+                          add("OEBPS/chapters/c$n.xhtml", xhtml(pair.first, "<h1>${esc(pair.first)}</h1>$body"))
+                      }
+                  }
+              }
+
+              private fun xhtml(title: String, body: String) = """<?xml version="1.0" encoding="UTF-8"?>
+          <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${esc(title)}</title><meta charset="utf-8"/></head><body>$body</body></html>"""
+
+              private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+          }
+
+          private fun ZipInputStream.readBytes(): ByteArray {
+              val out = ByteArrayOutputStream()
+              val buf = ByteArray(8192)
+              while (true) {
+                  val n = read(buf)
+                  if (n <= 0) break
+                  out.write(buf, 0, n)
+              }
+              return out.toByteArray()
+          }
+          EOF
+
+          cat > $SRC/Ai.kt <<'EOF'
+          package com.mmwn.app
+
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import okhttp3.MediaType.Companion.toMediaType
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.RequestBody.Companion.toRequestBody
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.util.concurrent.TimeUnit
+
+          object Ai {
+              private val client = OkHttpClient.Builder()
+                  .connectTimeout(60, TimeUnit.SECONDS)
+                  .readTimeout(10, TimeUnit.MINUTES)
+                  .writeTimeout(2, TimeUnit.MINUTES)
+                  .build()
+              private val json = "application/json; charset=utf-8".toMediaType()
+
+              suspend fun translate(bookId: String, chapterNo: Int): String = withContext(Dispatchers.IO) {
+                  val cfg = Store.cfg()
+                  require(cfg.key.isNotBlank()) { "API key မထည့်ရသေးပါ။ Settings ထဲမှာထည့်ပါ။" }
+                  val current = Store.readOrig(bookId, chapterNo) ?: error("Chapter မတွေ့ပါ။")
+                  val prev = if (chapterNo > 1) Store.readTr(bookId, chapterNo - 1).orEmpty() else ""
+                  val gloss = Store.glossary(bookId).joinToString("\n") {
+                      "- ${it.term} => ${it.mm} (${it.type})${if (it.locked) " [LOCKED]" else ""}"
+                  }
+                  val prevCut = if (prev.length > cfg.maxCtx) prev.takeLast(cfg.maxCtx) else prev
+
+                  val prompt = """
+          ${Guide.FULL}
+
+          စာအုပ်အလိုက် Glossary:
+          $gloss
+
+          ယခင်အခန်း၏ ဘာသာပြန်စာသား (context only, ပြန်မရေးရ):
+          $prevCut
+
+          လက်ရှိ ဘာသာပြန်ရမည့် အခန်း $chapterNo:
+          $current
+
+          Output:
+          မြန်မာဘာသာပြန်စာသားသက်သက်သာ ထုတ်ပါ။ ယခင်အခန်းစာသားကို output ထဲ မထည့်ပါနှင့်။
+                  """.trimIndent()
+
+                  if (cfg.provider.lowercase().contains("gemini")) {
+                      gemini(cfg, prompt)
+                  } else {
+                      openAiLike(cfg, prompt)
+                  }
+              }
+
+              private fun openAiLike(cfg: Cfg, prompt: String): String {
+                  val base = cfg.baseUrl.trim().ifBlank { "https://api.openai.com/v1" }.trimEnd('/')
+                  val model = cfg.model.ifBlank { "gpt-4o-mini" }
+                  val body = JSONObject()
+                      .put("model", model)
+                      .put("temperature", 0.6)
+                      .put("messages", JSONArray()
+                          .put(JSONObject().put("role", "system").put("content", "You are a professional Myanmar webnovel translator. Follow the user's Myanmar instructions exactly."))
+                          .put(JSONObject().put("role", "user").put("content", prompt))
+                      ).toString()
+
+                  val req = Request.Builder()
+                      .url("$base/chat/completions")
+                      .addHeader("Authorization", "Bearer ${cfg.key}")
+                      .addHeader("Content-Type", "application/json")
+                      .post(body.toRequestBody(json))
+                      .build()
+
+                  client.newCall(req).execute().use { res ->
+                      val txt = res.body?.string().orEmpty()
+                      if (!res.isSuccessful) error("API error ${res.code}: $txt")
+                      return JSONObject(txt).getJSONArray("choices")
+                          .getJSONObject(0).getJSONObject("message").getString("content").trim()
+                  }
+              }
+
+              private fun gemini(cfg: Cfg, prompt: String): String {
+                  val model = cfg.model.ifBlank { "gemini-1.5-flash" }
+                  val base = cfg.baseUrl.trim().ifBlank { "https://generativelanguage.googleapis.com/v1beta" }.trimEnd('/')
+                  val body = JSONObject()
+                      .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                      .toString()
+                  val req = Request.Builder()
+                      .url("$base/models/$model:generateContent?key=${cfg.key}")
+                      .addHeader("Content-Type", "application/json")
+                      .post(body.toRequestBody(json))
+                      .build()
+                  client.newCall(req).execute().use { res ->
+                      val txt = res.body?.string().orEmpty()
+                      if (!res.isSuccessful) error("Gemini error ${res.code}: $txt")
+                      return JSONObject(txt).getJSONArray("candidates")
+                          .getJSONObject(0).getJSONObject("content")
+                          .getJSONArray("parts").getJSONObject(0).getString("text").trim()
+                  }
+              }
+
+              suspend fun updateGlossary(bookId: String, chapterNo: Int) = withContext(Dispatchers.IO) {
+                  val cfg = Store.cfg()
+                  val original = Store.readOrig(bookId, chapterNo).orEmpty()
+                  val translated = Store.readTr(bookId, chapterNo).orEmpty()
+                  if (original.isBlank() || translated.isBlank() || cfg.key.isBlank()) return@withContext
+
+                  val prompt = """
+          Extract glossary items from this webnovel chapter translation.
+          Return JSON array only. No markdown.
+          Fields: term, mm, type.
+          Types: person, place, sect, skill, realm, item, title, relationship, special_term.
+
+          Original:
+          $original
+
+          Myanmar Translation:
+          $translated
+                  """.trimIndent()
+
+                  runCatching {
+                      val out = if (cfg.provider.lowercase().contains("gemini")) gemini(cfg, prompt) else openAiLike(cfg, prompt)
+                      val arr = JSONArray(out.substringAfter("[").substringBeforeLast("]").let { "[$it]" })
+                      val list = Store.glossary(bookId)
+                      for (i in 0 until arr.length()) {
+                          val o = arr.getJSONObject(i)
+                          val term = o.optString("term").trim()
+                          val mm = o.optString("mm").trim()
+                          val type = o.optString("type").trim()
+                          if (term.isBlank() || mm.isBlank()) continue
+                          val old = list.indexOfFirst { it.term.equals(term, true) }
+                          if (old >= 0) {
+                              if (!list[old].locked) list[old] = Term(term, mm, type, list[old].locked)
+                          } else list.add(Term(term, mm, type, false))
+                      }
+                      Store.saveGlossary(bookId, list)
+                  }
+              }
+          }
+          EOF
+
+          cat > $SRC/Util.kt <<'EOF'
+          package com.mmwn.app
+
+          fun parseRange(s: String, max: Int): List<Int> {
+              val t = s.trim()
+              if (t.isBlank() || t.equals("all", true)) return (1..max).toList()
+              val out = linkedSetOf<Int>()
+              t.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { part ->
+                  if ("-" in part) {
+                      val a = part.substringBefore("-").trim().toIntOrNull() ?: return@forEach
+                      val b = part.substringAfter("-").trim().toIntOrNull() ?: return@forEach
+                      for (i in minOf(a,b)..maxOf(a,b)) if (i in 1..max) out.add(i)
+                  } else {
+                      val n = part.toIntOrNull()
+                      if (n != null && n in 1..max) out.add(n)
+                  }
+              }
+              return out.toList()
+          }
+
+          fun fileSafe(name: String) = name.replace(Regex("[^a-zA-Z0-9._-]+"), "_").take(80).ifBlank { "MMWN" }
+          EOF
+
+          cat > $SRC/MainActivity.kt <<'EOF'
+          package com.mmwn.app
+
+          import android.app.Application
+          import android.net.Uri
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.material3.*
+          import androidx.compose.material3.ExperimentalMaterial3Api
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.unit.dp
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.io.File
+          import java.util.UUID
+
+          class MmwnApp : Application() {
+              override fun onCreate() { super.onCreate(); Store.init(this) }
+          }
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  Store.init(this)
+                  setContent { App() }
+              }
+          }
+
+          OptIn(ExperimentalMaterial3Api::class)
+          @Composable
+          fun App() {
+              MaterialTheme {
+                  var tab by remember { mutableIntStateOf(0) }
+                  Scaffold(
+                      topBar = { TopAppBar(title = { Text("MMWN - Myanmar Translate Webnovels") }) },
+                      bottomBar = {
+                          NavigationBar {
+                              NavigationBarItem(selected = tab==0, onClick = { tab=0 }, label={Text("Books")}, icon={})
+                              NavigationBarItem(selected = tab==1, onClick = { tab=1 }, label={Text("Settings")}, icon={})
+                          }
+                      }
+                  ) { pad ->
+                      Box(Modifier.padding(pad)) {
+                          if (tab == 0) BooksScreen() else SettingsScreen()
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun SettingsScreen() {
+              var cfg by remember { mutableStateOf(Store.cfg()) }
+              var saved by remember { mutableStateOf(false) }
+              Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Text("API Settings", style = MaterialTheme.typography.titleLarge)
+                  OutlinedTextField(cfg.provider, { cfg = cfg.copy(provider = it); saved=false }, label={Text("Provider: openai / gemini / compatible")}, modifier=Modifier.fillMaxWidth())
+                  OutlinedTextField(cfg.baseUrl, { cfg = cfg.copy(baseUrl = it); saved=false }, label={Text("Base URL")}, modifier=Modifier.fillMaxWidth())
+                  OutlinedTextField(cfg.model, { cfg = cfg.copy(model = it); saved=false }, label={Text("Model")}, modifier=Modifier.fillMaxWidth())
+                  OutlinedTextField(cfg.key, { cfg = cfg.copy(key = it); saved=false }, label={Text("API Key")}, modifier=Modifier.fillMaxWidth())
+                  OutlinedTextField(cfg.maxCtx.toString(), { cfg = cfg.copy(maxCtx = it.toIntOrNull() ?: 6000); saved=false }, label={Text("Previous chapter context max chars")}, modifier=Modifier.fillMaxWidth())
+                  Button(onClick = { Store.saveCfg(cfg); saved=true }) { Text("Save Settings") }
+                  if (saved) Text("Saved.")
+                  Text("OpenAI-compatible API သုံးချင်ရင် Provider ကို openai လို့ထားပြီး Base URL ကို တဆင့်ခံ site ရဲ့ /v1 URL ထည့်ပါ။")
+              }
+          }
+
+          @Composable
+          fun BooksScreen() {
+              val ctx = LocalContext.current
+              val scope = rememberCoroutineScope()
+              var books by remember { mutableStateOf(Store.books()) }
+              var selected by remember { mutableStateOf<Book?>(null) }
+              var msg by remember { mutableStateOf("") }
+
+              val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+                  if (uri != null) scope.launch {
+                      msg = "Importing EPUB..."
+                      runCatching {
+                          val name = "Book_" + System.currentTimeMillis()
+                          val imported = withContext(Dispatchers.IO) { Epub.import(ctx.contentResolver, uri, name) }
+                          val id = UUID.randomUUID().toString()
+                          imported.second.forEachIndexed { i, c -> Store.writeOrig(id, i + 1, c.text) }
+                          Store.saveTitles(id, imported.second.map { it.title })
+                          val b = Book(id, imported.first, imported.second.size)
+                          val list = Store.books(); list.add(0, b); Store.saveBooks(list)
+                          books = Store.books(); selected = b
+                          msg = "Imported: ${b.title} (${b.count} chapters)"
+                      }.onFailure { msg = "Import failed: ${it.message}" }
+                  }
+              }
+
+              if (selected == null) {
+                  Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                      Button(onClick = { launcher.launch(arrayOf("application/epub+zip", "application/octet-stream", "*/*")) }) {
+                          Text("Import EPUB")
+                      }
+                      if (msg.isNotBlank()) Text(msg)
+                      Text("Books", style = MaterialTheme.typography.titleLarge)
+                      LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                          items(books) { b ->
+                              Card(onClick = { selected = b }, modifier = Modifier.fillMaxWidth()) {
+                                  Column(Modifier.padding(14.dp)) {
+                                      Text(b.title, style = MaterialTheme.typography.titleMedium)
+                                      Text("${b.count} chapters")
+                                  }
+                              }
+                          }
+                      }
+                  }
+              } else BookDetail(selected!!, onBack = { selected = null; books = Store.books() })
+          }
+
+          @Composable
+          fun BookDetail(book: Book, onBack: () -> Unit) {
+              val ctx = LocalContext.current
+              val scope = rememberCoroutineScope()
+              var range by remember { mutableStateOf("all") }
+              var status by remember { mutableStateOf("") }
+              var running by remember { mutableStateOf(false) }
+              var gloss by remember { mutableStateOf(Store.glossary(book.id)) }
+              var term by remember { mutableStateOf("") }
+              var mm by remember { mutableStateOf("") }
+
+              val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/epub+zip")) { uri ->
+                  if (uri != null) scope.launch {
+                      runCatching {
+                          withContext(Dispatchers.IO) {
+                              val tmp = File(ctx.cacheDir, fileSafe(book.title) + ".epub")
+                              Epub.exportBook(book, tmp)
+                              ctx.contentResolver.openOutputStream(uri)?.use { out -> tmp.inputStream().copyTo(out) }
+                          }
+                          status = "Exported."
+                      }.onFailure { status = "Export failed: ${it.message}" }
+                  }
+              }
+
+              LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  item {
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          Button(onClick = onBack) { Text("Back") }
+                          OutlinedButton(onClick = {
+                              Store.deleteBook(book.id)
+                              val list = Store.books().filter { it.id != book.id }
+                              Store.saveBooks(list)
+                              onBack()
+                          }) { Text("Delete Book") }
+                      }
+                      Spacer(Modifier.height(8.dp))
+                      Text(book.title, style = MaterialTheme.typography.titleLarge)
+                      Text("${book.count} chapters")
+                  }
+                  item {
+                      OutlinedTextField(range, { range = it }, label={Text("Batch: all / 1-279 / 1,5,8-12")}, modifier=Modifier.fillMaxWidth())
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          Button(enabled = !running, onClick = {
+                              scope.launch {
+                                  running = true
+                                  val nums = parseRange(range, book.count)
+                                  for (n in nums) {
+                                      status = "Translating chapter $n / ${book.count}"
+                                      runCatching {
+                                          val tr = Ai.translate(book.id, n)
+                                          Store.writeTr(book.id, n, tr)
+                                          Ai.updateGlossary(book.id, n)
+                                          gloss = Store.glossary(book.id)
+                                      }.onFailure {
+                                          status = "Failed at chapter $n: ${it.message}"
+                                          running = false
+                                          return@launch
+                                      }
+                                  }
+                                  running = false
+                                  status = "Done: ${nums.size} chapters"
+                              }
+                          }) { Text(if (running) "Running..." else "Start Batch") }
+
+                          OutlinedButton(onClick = {
+                              saveLauncher.launch(fileSafe(book.title) + "_MMWN.epub")
+                          }) { Text("Export EPUB") }
+                      }
+                      if (status.isNotBlank()) Text(status)
+                  }
+                  item {
+                      Text("Manual Glossary", style = MaterialTheme.typography.titleMedium)
+                      OutlinedTextField(term, { term = it }, label={Text("Original term")}, modifier=Modifier.fillMaxWidth())
+                      OutlinedTextField(mm, { mm = it }, label={Text("Myanmar term")}, modifier=Modifier.fillMaxWidth())
+                      Button(onClick = {
+                          if (term.isNotBlank() && mm.isNotBlank()) {
+                              val list = Store.glossary(book.id)
+                              val i = list.indexOfFirst { it.term.equals(term, true) }
+                              if (i >= 0) list[i] = Term(term, mm, list[i].type, true) else list.add(Term(term, mm, "manual", true))
+                              Store.saveGlossary(book.id, list)
+                              gloss = Store.glossary(book.id)
+                              term = ""; mm = ""
+                          }
+                      }) { Text("Add Locked Term") }
+                  }
+                  items(gloss) { g ->
+                      Text("${g.term} → ${g.mm}${if (g.locked) " [LOCKED]" else ""}")
+                  }
+              }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Rename APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk out/MMWN.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MMWN-apk
+          path: out/MMWN.apk
